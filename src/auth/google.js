@@ -6,7 +6,12 @@
 //   2. Google redirects back to /auth/google/callback?code=...&state=...
 //   3. We verify state, exchange the code for tokens at Google's token
 //      endpoint (server-to-server over TLS), and read the id_token's claims
-//      (email, email_verified, sub).
+//      (email, email_verified, sub, name).
+//
+// The state is signed AND bound to the browser that started the flow: its
+// nonce must match an httpOnly cookie set at step 1. Without that, an attacker
+// could send someone a callback link that finishes the ATTACKER's Google login
+// in the victim's browser (login CSRF).
 //
 // Config (from .env):
 //   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET   (from Google Cloud Console)
@@ -14,8 +19,9 @@
 //   APP_SECRET           (signs the state param; falls back to a random secret)
 //
 // Note: the id_token comes straight from Google's token endpoint over our own
-// TLS connection, so decoding its payload is trustworthy here. For defence in
-// depth you could also verify its RS256 signature against Google's JWKS.
+// TLS connection, so its payload is trustworthy without checking the RS256
+// signature. We still check the claims OpenID Connect requires: it was issued
+// by Google (iss), for THIS app (aud), and hasn't expired (exp).
 
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 
@@ -29,34 +35,49 @@ export const REDIRECT_URI =
 const STATE_SECRET = process.env.APP_SECRET || randomBytes(32).toString('hex');
 const STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes to complete the flow
 
+export const STATE_COOKIE = 'myfx_google_state';
+export { STATE_TTL_MS };
+
 const AUTH_ENDPOINT = 'https://accounts.google.com/o/oauth2/v2/auth';
 const TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token';
+const GOOGLE_ISSUERS = new Set(['https://accounts.google.com', 'accounts.google.com']);
 
 export function googleConfigured() {
   return Boolean(CLIENT_ID && CLIENT_SECRET);
 }
 
-// --- signed state (CSRF) ---
+// --- signed, browser-bound state (CSRF) ---
 
+const safeEqual = (x, y) => {
+  const a = Buffer.from(String(x));
+  const b = Buffer.from(String(y));
+  return a.length === b.length && timingSafeEqual(a, b);
+};
+
+/** A new state for the auth URL, plus the nonce to store in the state cookie. */
 export function makeState() {
-  const payload = `${Date.now()}.${randomBytes(12).toString('hex')}`;
+  const nonce = randomBytes(16).toString('hex');
+  const payload = `${Date.now()}.${nonce}`;
   const sig = createHmac('sha256', STATE_SECRET).update(payload).digest('hex');
-  return Buffer.from(`${payload}.${sig}`).toString('base64url');
+  return { state: Buffer.from(`${payload}.${sig}`).toString('base64url'), nonce };
 }
 
-export function verifyState(state) {
+/** True if the state is ours, unexpired, and its nonce matches this browser's
+ *  state cookie. */
+export function verifyState(state, cookieNonce) {
   try {
+    if (!cookieNonce) return false;
     const decoded = Buffer.from(String(state), 'base64url').toString('utf8');
     const idx = decoded.lastIndexOf('.');
     if (idx < 0) return false;
     const payload = decoded.slice(0, idx);
     const sig = decoded.slice(idx + 1);
     const expected = createHmac('sha256', STATE_SECRET).update(payload).digest('hex');
-    const a = Buffer.from(sig);
-    const b = Buffer.from(expected);
-    if (a.length !== b.length || !timingSafeEqual(a, b)) return false;
-    const ts = Number(payload.split('.')[0]);
-    return Number.isFinite(ts) && Date.now() - ts < STATE_TTL_MS;
+    if (!safeEqual(sig, expected)) return false;
+    const [tsPart, nonce] = payload.split('.');
+    const ts = Number(tsPart);
+    if (!Number.isFinite(ts) || Date.now() - ts >= STATE_TTL_MS) return false;
+    return safeEqual(nonce, cookieNonce);
   } catch {
     return false;
   }
@@ -102,11 +123,17 @@ export async function exchangeCodeForClaims(code) {
 }
 
 // Decode a JWT payload (base64url) without verifying signature — safe here
-// because the token came directly from Google over TLS. Returns the claims.
-export function decodeIdToken(idToken) {
+// because the token came directly from Google over TLS — and check the claims
+// OpenID Connect requires. Returns the claims; throws if any check fails.
+export function decodeIdToken(idToken, now = Date.now()) {
   const parts = String(idToken).split('.');
   if (parts.length !== 3) throw new Error('Malformed id_token.');
   const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+  const aud = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
+  if (!aud.includes(CLIENT_ID)) throw new Error('id_token was not issued for this app (aud mismatch).');
+  if (!GOOGLE_ISSUERS.has(payload.iss)) throw new Error('id_token was not issued by Google (iss mismatch).');
+  if (!(Number(payload.exp) * 1000 > now)) throw new Error('id_token has expired.');
+  if (!payload.sub) throw new Error('id_token has no subject.');
   return {
     sub: payload.sub,
     email: payload.email ? String(payload.email).toLowerCase() : null,

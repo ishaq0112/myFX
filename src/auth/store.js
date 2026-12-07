@@ -10,6 +10,9 @@
 //   recovery_codes      — (user_id, code_hash) — single-use 2FA backup codes
 //   login_challenges    — token_hash (PK), user_id, expires_at — the step
 //                          between a correct password and the 2FA code
+//   oauth_handoffs      — token_hash (PK), user_id, expires_at — one-time code
+//                          the Google callback hands the dashboard, so no session
+//                          token ever travels in a URL
 // Auth requires DATABASE_URL.
 
 import { sql, hasDb } from '../db.js';
@@ -90,6 +93,14 @@ export function initAuth() {
         created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         expires_at TIMESTAMPTZ NOT NULL
       )`;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS oauth_handoffs (
+        token_hash TEXT PRIMARY KEY,
+        user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        expires_at TIMESTAMPTZ NOT NULL
+      )`;
   })();
   return initDone;
 }
@@ -137,33 +148,68 @@ export async function setName(userId, name) {
 }
 
 /** Find or create a Google-authenticated user, linking by google_sub then email.
- *  Google emails are verified by Google, so email_verified is set true. */
-export async function upsertGoogleUser({ sub, email }) {
-  // 1. Already linked by Google subject id?
+ *  Google emails are verified by Google, so email_verified is set true. Returns
+ *  { id }; callers load the full row with findUserById. */
+export async function upsertGoogleUser({ sub, email, name = null }) {
+  // 1. Already linked by Google subject id? Fill in the name if we never had one.
   let rows = await sql`
-    SELECT id, email, name, password_hash, email_verified, auth_provider, google_sub, plan, totp_enabled, created_at
-    FROM users WHERE google_sub = ${sub}`;
+    UPDATE users SET name = COALESCE(name, ${name}) WHERE google_sub = ${sub} RETURNING id`;
   if (rows[0]) return rows[0];
 
-  // 2. Existing account with this email (e.g. signed up with password)? Link it.
-  rows = await sql`
-    SELECT id, email, name, password_hash, email_verified, auth_provider, google_sub, plan, totp_enabled, created_at
-    FROM users WHERE email = ${email}`;
-  if (rows[0]) {
-    const updated = await sql`
+  // 2. Existing account with this email? Link it.
+  rows = await sql`SELECT id, email_verified FROM users WHERE email = ${email}`;
+  const existing = rows[0];
+  if (existing?.email_verified) {
+    // The owner proved this inbox before, so their password and settings stay.
+    await sql`
+      UPDATE users SET google_sub = ${sub}, name = COALESCE(name, ${name})
+      WHERE id = ${existing.id}`;
+    return { id: existing.id };
+  }
+  if (existing) {
+    // Never verified: nobody proved they own this email, so whoever signed up
+    // may NOT be its owner (account pre-hijacking). Google just proved the real
+    // owner is here, so drop every credential the unverified sign-up set —
+    // otherwise its password would start working on the owner's account.
+    await sql`
       UPDATE users
-      SET google_sub = ${sub}, email_verified = true
-      WHERE id = ${rows[0].id}
-      RETURNING id, email, name, password_hash, email_verified, auth_provider, google_sub, plan, totp_enabled, created_at`;
-    return updated[0];
+      SET google_sub = ${sub}, email_verified = true, auth_provider = 'google',
+          password_hash = NULL, name = COALESCE(${name}, name),
+          totp_enabled = false, totp_secret = NULL, totp_last_step = NULL
+      WHERE id = ${existing.id}`;
+    await sql`DELETE FROM email_verifications WHERE user_id = ${existing.id}`;
+    await sql`DELETE FROM password_resets WHERE user_id = ${existing.id}`;
+    await sql`DELETE FROM recovery_codes WHERE user_id = ${existing.id}`;
+    await sql`DELETE FROM login_challenges WHERE user_id = ${existing.id}`;
+    await sql`DELETE FROM sessions WHERE user_id = ${existing.id}`;
+    return { id: existing.id };
   }
 
   // 3. Brand new Google user (no password).
   const created = await sql`
-    INSERT INTO users (email, auth_provider, google_sub, email_verified)
-    VALUES (${email}, 'google', ${sub}, true)
-    RETURNING id, email, name, password_hash, email_verified, auth_provider, google_sub, plan, totp_enabled, created_at`;
+    INSERT INTO users (email, name, auth_provider, google_sub, email_verified)
+    VALUES (${email}, ${name}, 'google', ${sub}, true)
+    RETURNING id`;
   return created[0];
+}
+
+// --- Google sign-in handoff (callback -> dashboard) ---
+
+export async function createOAuthHandoff(userId, tokenHash, expiresAt) {
+  await sql`DELETE FROM oauth_handoffs WHERE expires_at < now()`;
+  await sql`
+    INSERT INTO oauth_handoffs (token_hash, user_id, expires_at)
+    VALUES (${tokenHash}, ${userId}, ${expiresAt.toISOString()})`;
+}
+
+/** Consume a handoff code: returns userId if valid, else null. Single-use. */
+export async function consumeOAuthHandoff(tokenHash) {
+  const rows = await sql`
+    DELETE FROM oauth_handoffs WHERE token_hash = ${tokenHash}
+    RETURNING user_id, expires_at`;
+  const row = rows[0];
+  if (!row || new Date(row.expires_at).getTime() <= Date.now()) return null;
+  return row.user_id;
 }
 
 export async function markEmailVerified(userId) {

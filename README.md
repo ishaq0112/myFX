@@ -143,15 +143,30 @@ verification, Google) returns a 5-minute `challenge` instead of a session:
 
 ### Sign in with Google
 
-**`GET /auth/google`** — redirects to Google's consent screen (open in a
-browser). After consent, Google redirects to **`GET /auth/google/callback`**,
-which verifies the account (rejects unverified Google emails), creates/links the
-user, and returns a session token. If the email matches an existing
-password account, the two are linked.
+The dashboard shows "Continue with Google" only when **`GET /auth/providers`**
+says `{ "google": true }`.
 
-Setup: create an OAuth client in Google Cloud Console and set `GOOGLE_CLIENT_ID`,
-`GOOGLE_CLIENT_SECRET` (and optionally `APP_SECRET`) in `.env`. Redirect URI:
-`http://localhost:3000/auth/google/callback`. See `.env.example`.
+1. **`GET /auth/google`** — sets a short-lived httpOnly cookie and redirects to
+   Google's consent screen. The cookie ties the sign-in to this browser, so a
+   callback link started elsewhere can't sign you into someone else's account.
+2. **`GET /auth/google/callback`** — checks the state against that cookie,
+   validates Google's ID token (`iss`, `aud`, `exp`), rejects unverified Google
+   emails, then creates or links the account. It redirects to
+   `/app/#google=<one-time code>` on success, or `/app/#google_error=<reason>`
+   (`cancelled`, `expired`, `unverified`, `unavailable`, `failed`).
+3. **`POST /auth/google/finish`** `{ "code" }` — the dashboard redeems the code
+   (single use, 2 minutes) for a session token, or a 2FA challenge. No session
+   token ever appears in a URL.
+
+Linking: a Google sign-in with the email of an existing **verified** account
+links to it, and its password keeps working. If the existing account was
+**never verified**, nobody proved they own that email, so its password (and
+any 2FA) is removed when Google links it. Otherwise someone who signed up first
+with your email could log in to your account.
+
+Setup: create an OAuth client in Google Cloud Console and set `GOOGLE_CLIENT_ID`
+and `GOOGLE_CLIENT_SECRET` in `.env` (`APP_SECRET` signs the state). Redirect
+URI: `http://localhost:3000/auth/google/callback`. See `.env.example`.
 
 ### Session routes
 **`GET /auth/me`** *(Bearer)* — current account (includes `has_password` and

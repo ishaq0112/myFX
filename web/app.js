@@ -68,9 +68,7 @@ function setAuthMode(mode) {
   showEl('#confirmField', mode === 'signup' || mode === 'reset');
   showEl('#codeField', mode === 'twofa');
   showEl('#forgotLink', mode === 'login');
-  const social = mode === 'signup' || mode === 'login';
-  showEl('#authDiv', social);
-  showEl('#googleBtn', social);
+  renderSocial();
 
   if (mode === 'signup') { $('#authSwitchText').textContent = 'Already have an account?'; $('#authToggle').textContent = 'Log in'; }
   else if (mode === 'login') { $('#authSwitchText').textContent = 'New to MyFX?'; $('#authToggle').textContent = 'Create one'; }
@@ -99,10 +97,20 @@ $$('.pw-eye').forEach((b) => {
   };
 });
 
-// Google OAuth. Not configured on the server yet (no GOOGLE_CLIENT_ID/SECRET),
-// so avoid navigating to /auth/google (it returns a raw 503). Once creds are set,
-// restore: window.location.href = '/auth/google';
-$('#googleBtn').onclick = () => toast('Google sign-in isn’t enabled yet — continue with email.', 'info');
+// Google sign-in: the button (and its "or continue with" divider) only shows
+// when the server has Google configured. It leaves for Google and comes back to
+// /app/#google=<code> (handled at BOOT).
+let googleEnabled = false;
+function renderSocial() {
+  const on = googleEnabled && (authMode === 'signup' || authMode === 'login');
+  showEl('#authDiv', on);
+  showEl('#googleBtn', on);
+}
+api('/auth/providers').then(({ ok, data }) => {
+  googleEnabled = ok && !!data?.google;
+  renderSocial();
+});
+$('#googleBtn').onclick = () => { window.location.href = '/auth/google'; };
 
 setAuthMode('signup'); // sync initial UI state
 
@@ -396,7 +404,9 @@ async function enterApp() {
     : 'You sign in with Google, so there’s no password to change.';
   renderTwofa();
   $('#stVerified').innerHTML = ME.email_verified ? '<span class="badge active">✓ Verified</span>' : '<span class="badge suspended">Unverified</span>';
-  $('#stProvider').textContent = ME.auth_provider === 'google' ? 'Google' : 'Email & password';
+  $('#stProvider').textContent = ME.has_password
+    ? (ME.google_linked ? 'Email & password, or Google' : 'Email & password')
+    : 'Google';
   $('#setJoined').textContent = 'Member since ' + (ME.created_at ? new Date(ME.created_at).toLocaleDateString() : '—');
   $('#delEmail').textContent = ME.email;
   // plan labels (sidebar + settings) from the real plan
@@ -954,10 +964,33 @@ $('#doConvert').onclick = async () => {
 };
 
 /* ============ BOOT ============ */
-// A password-reset link (/app/?reset=<token>) takes priority over any saved
-// session: show the "set new password" form instead of auto-entering the app.
+// Back from Google: /app/#google=<one-time code> or #google_error=<reason>.
+// Read it, wipe it from the address bar, then redeem the code for a session
+// (or a 2FA step). This takes priority over any saved session.
+const GOOGLE_ERRORS = {
+  cancelled: 'Google sign-in was cancelled.',
+  expired: 'Your Google sign-in expired or was started in another browser. Try again.',
+  unverified: 'Your Google account’s email isn’t verified, so it can’t be used to sign in.',
+  unavailable: 'Google sign-in isn’t available right now. Continue with email.',
+  failed: 'Google sign-in didn’t work. Try again, or continue with email.',
+};
+const fromGoogle = new URLSearchParams(window.location.hash.slice(1));
+const googleCode = fromGoogle.get('google');
+const googleError = fromGoogle.get('google_error');
+if (googleCode || googleError) clearResetParam(); // drops the #fragment too
+
 const resetParam = new URLSearchParams(window.location.search).get('reset');
-if (resetParam) {
+if (googleError) {
+  setAuthMode('login');
+  note('err', esc(GOOGLE_ERRORS[googleError] || GOOGLE_ERRORS.failed));
+} else if (googleCode) {
+  setAuthMode('login');
+  api('/auth/google/finish', { method: 'POST', body: { code: googleCode } }).then(({ ok, data }) => {
+    if (ok && handleSignIn(data)) return;
+    setAuthMode('login');
+    note('err', esc(data?.error || GOOGLE_ERRORS.failed));
+  });
+} else if (resetParam) {
   resetToken = resetParam;
   setAuthMode('reset');
 } else if (localStorage.getItem(TOKEN_KEY)) {

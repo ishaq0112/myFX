@@ -141,7 +141,8 @@ input:focus,select:focus{outline:2px solid var(--accent-soft);border-color:var(-
 .pw-eye.shown .eye-off{opacity:1;transform:translate(-50%,-50%) scale(1) rotate(0)}
 .ar-div{display:flex;align-items:center;gap:12px;color:var(--faint);font-size:12px;margin:18px 0}
 .ar-div::before,.ar-div::after{content:"";height:1px;background:var(--border);flex:1}
-.ar-oauth{justify-content:center;gap:8px}
+.ar-oauth{justify-content:center;gap:10px}
+.ar-oauth .g-logo{width:18px;height:18px;flex:none}
 .ar-switch{text-align:center;color:var(--muted);font-size:13px;margin-top:20px}
 .ar-switch a{color:var(--accent-ink);font-weight:700;cursor:pointer}
 .ar-switch a:hover{text-decoration:underline}

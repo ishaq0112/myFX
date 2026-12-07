@@ -8,8 +8,12 @@
 //   POST /auth/login                { email, password }  -> session token, or a
 //                                                           2FA challenge
 //   POST /auth/login/2fa            { challenge, code }  -> session token
+//   GET  /auth/providers            -> { google } — which sign-in buttons to show
 //   GET  /auth/google               -> redirect to Google sign-in
-//   GET  /auth/google/callback      -> completes Google sign-in
+//   GET  /auth/google/callback      -> completes Google sign-in, redirects to
+//                                      /app/#google=<one-time code>
+//   POST /auth/google/finish        { code }             -> session token, or a
+//                                                           2FA challenge
 //   POST /auth/logout               (Bearer)             -> revoke session
 //   GET  /auth/me                   (Bearer)             -> current account
 //   PATCH /auth/me                  (Bearer) { name }    -> update profile
@@ -50,6 +54,8 @@ import {
   googleConfigured,
   makeState,
   verifyState,
+  STATE_COOKIE,
+  STATE_TTL_MS,
   buildAuthUrl,
   exchangeCodeForClaims,
 } from './google.js';
@@ -61,6 +67,8 @@ import {
   findUserById,
   findLiveSession,
   upsertGoogleUser,
+  createOAuthHandoff,
+  consumeOAuthHandoff,
   markEmailVerified,
   createVerification,
   consumeVerification,
@@ -91,6 +99,7 @@ const MIN_PASSWORD = 8;
 const VERIFY_TTL_MS = 24 * 60 * 60 * 1000; // 24h
 const RESET_TTL_MS = 60 * 60 * 1000; // 1h — password-reset links are short-lived
 const CHALLENGE_TTL_MS = 5 * 60 * 1000; // time to enter the 2FA code after the password
+const HANDOFF_TTL_MS = 2 * 60 * 1000; // time for the dashboard to redeem a Google sign-in
 const APP_URL = process.env.APP_URL || 'http://localhost:3000';
 
 // Short-circuit if there's no database; otherwise ensure tables exist first.
@@ -122,6 +131,7 @@ function publicUser(u) {
     auth_provider: u.auth_provider ?? 'password',
     plan: u.plan ?? 'free',
     has_password: Boolean(u.password_hash),
+    google_linked: Boolean(u.google_sub),
     two_factor_enabled: Boolean(u.totp_enabled),
     created_at: u.created_at,
   };
@@ -392,37 +402,75 @@ router.post('/auth/login/2fa', async (req, res, next) => {
   }
 });
 
-// GET /auth/google  -> redirect the browser to Google's consent screen
-router.get('/auth/google', (req, res) => {
-  if (!googleConfigured()) {
-    return res.status(503).json({ error: 'Google sign-in is not configured (set GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET).' });
+// --- Google sign-in ---
+// The browser leaves the dashboard for Google and comes back to the callback,
+// so the callback answers with a redirect to /app/, never JSON. Success carries
+// a one-time code in the URL fragment (never sent to any server); the dashboard
+// redeems it at POST /auth/google/finish. Failures carry #google_error=<reason>.
+
+const COOKIE_OPTS = {
+  httpOnly: true,
+  sameSite: 'lax', // sent on Google's top-level redirect back to us
+  secure: APP_URL.startsWith('https://'),
+  path: '/auth/google', // also covers /auth/google/callback
+};
+
+function readCookie(req, name) {
+  for (const part of String(req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0 && part.slice(0, i).trim() === name) {
+      try { return decodeURIComponent(part.slice(i + 1).trim()); } catch { return null; }
+    }
   }
-  res.redirect(buildAuthUrl(makeState()));
+  return null;
+}
+
+const toApp = (res, fragment) => res.redirect(`${APP_URL}/app/#${fragment}`);
+
+// GET /auth/providers  -> which sign-in options the dashboard should show
+router.get('/auth/providers', (req, res) => {
+  res.json({ google: googleConfigured() });
 });
 
-// GET /auth/google/callback  -> exchange code, verify email, issue session
-router.get('/auth/google/callback', async (req, res, next) => {
+// GET /auth/google  -> redirect the browser to Google's consent screen
+router.get('/auth/google', (req, res) => {
+  if (!googleConfigured()) return toApp(res, 'google_error=unavailable');
+  const { state, nonce } = makeState();
+  res.cookie(STATE_COOKIE, nonce, { ...COOKIE_OPTS, maxAge: STATE_TTL_MS });
+  res.redirect(buildAuthUrl(state));
+});
+
+// GET /auth/google/callback  -> verify, link or create the account, hand off
+router.get('/auth/google/callback', async (req, res) => {
+  const nonce = readCookie(req, STATE_COOKIE);
+  res.clearCookie(STATE_COOKIE, COOKIE_OPTS); // single use, whatever happens
   try {
-    if (!googleConfigured()) {
-      return res.status(503).json({ error: 'Google sign-in is not configured.' });
-    }
-    if (req.query.error) {
-      return res.status(400).json({ error: `Google sign-in cancelled: ${req.query.error}` });
-    }
+    if (!googleConfigured()) return toApp(res, 'google_error=unavailable');
+    if (req.query.error) return toApp(res, 'google_error=cancelled'); // e.g. access_denied
     const { code, state } = req.query;
-    if (!code || !verifyState(state)) {
-      return res.status(400).json({ error: 'Invalid or expired sign-in state. Start again at /auth/google.' });
-    }
+    if (!code || !verifyState(state, nonce)) return toApp(res, 'google_error=expired');
 
     const claims = await exchangeCodeForClaims(String(code));
-    if (!claims.email) {
-      return res.status(400).json({ error: 'Google account has no email.' });
-    }
-    if (!claims.emailVerified) {
-      return res.status(403).json({ error: 'Your Google email is not verified.' });
-    }
+    if (!claims.email || !claims.emailVerified) return toApp(res, 'google_error=unverified');
 
-    const user = await upsertGoogleUser({ sub: claims.sub, email: claims.email });
+    const { id } = await upsertGoogleUser({ sub: claims.sub, email: claims.email, name: claims.name });
+    const { raw, hash } = newToken();
+    await createOAuthHandoff(id, hash, new Date(Date.now() + HANDOFF_TTL_MS));
+    toApp(res, `google=${raw}`);
+  } catch (err) {
+    console.error('[google]', err.message);
+    toApp(res, 'google_error=failed');
+  }
+});
+
+// POST /auth/google/finish  { code }  -> session token, or a 2FA challenge
+router.post('/auth/google/finish', async (req, res, next) => {
+  try {
+    const raw = String(req.body?.code || '');
+    const userId = raw ? await consumeOAuthHandoff(hashToken(raw)) : null;
+    if (!userId) return res.status(400).json({ error: 'Your Google sign-in expired. Try again.' });
+    const user = await findUserById(userId);
+    if (!user) return res.status(400).json({ error: 'Your Google sign-in expired. Try again.' });
     res.json({ message: 'Signed in with Google.', ...(await finishSignIn(user)) });
   } catch (err) {
     next(err);

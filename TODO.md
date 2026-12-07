@@ -19,11 +19,15 @@ Running list of deferred work. Done items live in the code + README.
       deployment, so do them together.
 
 ## Deferred — auth
-- [ ] **Google sign-in setup** — *code is already built and tested; just needs
-      credentials.* Create an OAuth client in Google Cloud Console, add
-      `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` (+ `APP_SECRET`) to `.env`,
-      redirect URI `http://localhost:3000/auth/google/callback`. Then
-      `/auth/google` goes live. Until then it returns 503 (harmless).
+- [ ] **Google sign-in credentials** — *the flow is built and tested end to end
+      against a faked Google; it just needs real credentials.* In Google Cloud
+      Console: set up the OAuth consent screen (External; scopes `openid`,
+      `email`, `profile`; add yourself as a test user), then create an OAuth
+      client ID (Web application) with redirect URI
+      `http://localhost:3000/auth/google/callback`. Put `GOOGLE_CLIENT_ID` and
+      `GOOGLE_CLIENT_SECRET` in `.env` and restart; the button appears on its own.
+      At launch: add the real domain's callback URI, set `GOOGLE_REDIRECT_URI`
+      and `APP_URL`, and publish the consent screen.
 
 ## Housekeeping
 - [ ] **Docs base URL** — `https://api.myfx.dev` is a placeholder; update it
@@ -37,7 +41,11 @@ Running list of deferred work. Done items live in the code + README.
       revokes existing sessions on reset (`/auth/forgot-password`, `/auth/reset-password`).
 - [x] Delete account — `DELETE /auth/me`, type-your-email confirmation, cascades
       to sessions/API keys/usage/tokens.
-- [x] Google OAuth **code** (pending credentials above to activate).
+- [x] Google sign-in flow: redirect back to the dashboard via a one-time code
+      (2FA respected), browser-bound state (login-CSRF fix), ID-token
+      `iss`/`aud`/`exp` checks, name saved, button shown only when configured,
+      and the account pre-hijacking fix (an unverified sign-up's password is
+      dropped when Google links that email).
 - [x] UUID primary keys for users.
 - [x] API keys: create/list/revoke, `/v1/*` gated behind `X-API-Key`.
 - [x] Login rate-limiting — brute-force throttle by email + IP (`src/auth/loginLimiter.js`).
