@@ -17,17 +17,14 @@ Running list of deferred work. Done items live in the code + README.
       `MAIL_FROM=MyFX <noreply@yourdomain.com>`, and swap the onboarding
       (full-access) key for a **Sending access** key. Shares the domain with
       deployment, so do them together.
-
-## Deferred — auth
-- [ ] **Google sign-in credentials** — *the flow is built and tested end to end
-      against a faked Google; it just needs real credentials.* In Google Cloud
-      Console: set up the OAuth consent screen (External; scopes `openid`,
-      `email`, `profile`; add yourself as a test user), then create an OAuth
-      client ID (Web application) with redirect URI
-      `http://localhost:3000/auth/google/callback`. Put `GOOGLE_CLIENT_ID` and
-      `GOOGLE_CLIENT_SECRET` in `.env` and restart; the button appears on its own.
-      At launch: add the real domain's callback URI, set `GOOGLE_REDIRECT_URI`
-      and `APP_URL`, and publish the consent screen.
+- [ ] **Google sign-in for real customers** — *live locally (Testing mode,
+      project "My First Project"): only listed test users can sign in.* At
+      launch, in Google Auth Platform: add
+      `https://<your-domain>/auth/google/callback` under the client's
+      Authorized redirect URIs, and on the server set `GOOGLE_REDIRECT_URI` to
+      it (plus `APP_URL`). Then fill in Branding (app domain, homepage, privacy
+      policy and terms URLs, authorized domain) and click **Publish app** under
+      Audience. Shares the domain with deployment, so do them together.
 
 ## Housekeeping
 - [ ] **Docs base URL** — `https://api.myfx.dev` is a placeholder; update it
@@ -45,7 +42,8 @@ Running list of deferred work. Done items live in the code + README.
       (2FA respected), browser-bound state (login-CSRF fix), ID-token
       `iss`/`aud`/`exp` checks, name saved, button shown only when configured,
       and the account pre-hijacking fix (an unverified sign-up's password is
-      dropped when Google links that email).
+      dropped when Google links that email). Real credentials set up and tested
+      with a real Gmail sign-in; the button shows the official Google "G" logo.
 - [x] UUID primary keys for users.
 - [x] API keys: create/list/revoke, `/v1/*` gated behind `X-API-Key`.
 - [x] Login rate-limiting — brute-force throttle by email + IP (`src/auth/loginLimiter.js`).
