@@ -91,6 +91,7 @@ import {
   deleteLoginChallenge,
 } from './store.js';
 import { loginBlockedFor, recordLoginFailure, recordLoginSuccess } from './loginLimiter.js';
+import { cancelAllSubscriptions } from '../billing/sync.js';
 
 const router = express.Router();
 
@@ -612,7 +613,17 @@ router.delete('/auth/me', requireBearer, async (req, res, next) => {
   try {
     const session = await findLiveSession(req.tokenHash);
     if (!session) return res.status(401).json({ error: 'Invalid or expired token.' });
-    // Deleting the user cascades to sessions, api_keys, usage, and tokens.
+    // Cancel any paid subscription first, so a deleted account is never billed
+    // again. If Dodo can't be reached, keep the account and say so.
+    try {
+      await cancelAllSubscriptions(session.userId);
+    } catch (err) {
+      console.error('[billing] cancel before delete failed:', err?.message);
+      return res.status(502).json({
+        error: 'We couldn’t cancel your subscription with our payment provider, so your account wasn’t deleted. Try again in a moment.',
+      });
+    }
+    // Deleting the user cascades to sessions, api_keys, usage, tokens, subscriptions.
     await deleteUser(session.userId);
     res.json({ ok: true, message: 'Account deleted.' });
   } catch (err) {

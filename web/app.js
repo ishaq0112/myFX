@@ -386,7 +386,7 @@ function renderProfile() {
   $('#setName').value = hasName ? ME.name.trim() : '';
 }
 
-async function enterApp() {
+async function enterApp(startScreen = 'overview') {
   const { ok, data } = await api('/auth/me', { auth: true });
   if (!ok) { logoutLocal(); return; }
   ME = data.user;
@@ -409,9 +409,7 @@ async function enterApp() {
     : 'Google';
   $('#setJoined').textContent = 'Member since ' + (ME.created_at ? new Date(ME.created_at).toLocaleDateString() : '—');
   $('#delEmail').textContent = ME.email;
-  // plan labels (sidebar + settings) from the real plan
-  const planLabel = ({ free: 'Free', pro: 'Pro', business: 'Business', enterprise: 'Enterprise' }[ME.plan] || 'Free') + ' plan';
-  ['#sidePlanName', '#sidePlanSmall', '#setPlanChip'].forEach((s) => { const el = $(s); if (el) el.textContent = planLabel; });
+  renderPlanLabels();
   // API keys page footer
   const fd = $('#footDate'); if (fd) fd.textContent = fmtDate(ME.created_at);
   const fa = $('#footAuth'); if (fa) fa.textContent = ME.auth_provider === 'google' ? 'Google' : 'Password';
@@ -426,7 +424,17 @@ async function enterApp() {
 
   $('#auth').classList.add('hidden');
   $('#app').classList.remove('hidden');
-  go('overview');
+  go(startScreen);
+  // The sidebar's quota bar comes from /usage. The Dashboard loads it itself;
+  // any other starting page (e.g. Billing after checkout) needs it fetched here.
+  if (startScreen !== 'overview') api('/usage', { auth: true }).then((u) => { if (u.ok) applyUsage(u.data); });
+}
+
+// Plan labels (sidebar + settings) from the real plan.
+const PLAN_NAMES = { free: 'Free', pro: 'Pro', business: 'Business', enterprise: 'Enterprise' };
+function renderPlanLabels() {
+  const planLabel = (PLAN_NAMES[ME?.plan] || 'Free') + ' plan';
+  ['#sidePlanName', '#sidePlanSmall', '#setPlanChip'].forEach((s) => { const el = $(s); if (el) el.textContent = planLabel; });
 }
 
 /* ============ NAV ============ */
@@ -439,7 +447,7 @@ function go(screen) {
   if (screen === 'overview') loadOverview();
   if (screen === 'keys') loadKeys();
   if (screen === 'rates') { ensureCurrencies(); updateKeyStatus(); }
-  if (screen === 'billing') { moveBillInd(true); initBilling(); }
+  if (screen === 'billing') { moveBillInd(true); initBilling(); loadBilling(); }
 }
 function updateKeyStatus() { const d = document.getElementById('rkDot'); if (d) d.classList.toggle('on', !!sessionStorage.getItem(APIKEY_KEY)); }
 $('#nav').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) go(b.dataset.screen); });
@@ -556,7 +564,261 @@ if (billToggle) {
     $$('#billToggle button').forEach((x) => x.classList.toggle('active', x === b));
     moveBillInd();
     renderBillPrices(true);
+    renderPlanCards(); // button labels depend on the cycle ("Switch to yearly")
   });
+}
+
+/* ============ BILLING (plans + Dodo Payments) ============ */
+// The cards' badges and buttons come from GET /billing (the real subscription).
+// Checkout happens on Dodo's hosted page; we come back to /app/?billing=return.
+let BILLING = null; // { configured, mode, plan, subscription, has_billing_account }; null = failed to load
+let billingLoaded = false;
+const LIVE_SUB = ['active', 'past_due', 'on_hold', 'paused'];
+const PLAN_RANK = { free: 0, pro: 1, business: 2 };
+const fmtDay = (iso) => (iso ? new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '');
+// Dodo amounts are in minor units (paise, cents).
+const fmtMoney = (minor, currency) => {
+  try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: currency || 'INR' }).format(minor / 100); }
+  catch (e) { return `${(minor / 100).toFixed(2)} ${currency || ''}`.trim(); }
+};
+
+async function loadBilling() {
+  billingLoaded = false;
+  renderPlanCards(); // disabled while loading
+  const r = await api('/billing', { auth: true });
+  BILLING = r.ok ? r.data : null;
+  billingLoaded = true;
+  if (BILLING && ME && BILLING.plan !== ME.plan) {
+    ME.plan = BILLING.plan;
+    renderPlanLabels();
+    // The sidebar quota comes from /usage; refresh it so it matches the new plan.
+    api('/usage', { auth: true }).then((u) => { if (u.ok) applyUsage(u.data); });
+  }
+  renderPlanCards();
+  renderBillingDetails();
+}
+
+function renderPlanCards() {
+  const b = BILLING;
+  const sub = b?.subscription;
+  const live = !!sub && LIVE_SUB.includes(sub.status);
+  const cur = b?.plan || ME?.plan || 'free';
+  const cancelling = live && sub.cancel_at_next_billing_date;
+  const needsFix = live && sub.status !== 'active'; // past_due / on_hold / paused
+  // A payment still processing (e.g. a plan-change charge): Dodo accepts no
+  // other plan change until it completes.
+  const processing = live && !!sub.processing_payment;
+  const pendingTo = processing ? sub.pending_change : null;
+  $$('.plans .planc').forEach((card) => {
+    const p = card.dataset.plan;
+    const btn = card.querySelector('.planc-cta');
+    const badge = card.querySelector('.planc-badge');
+    const name = PLAN_NAMES[p];
+
+    const isCur = p === cur;
+    // On hold / paused: the subscription still exists, but Free limits apply.
+    const held = needsFix && p === sub.plan && !isCur;
+    badge.textContent = isCur ? 'Current' : held ? (sub.status === 'paused' ? 'Paused' : 'On hold') : badge.dataset.default || '';
+    badge.classList.toggle('hidden', !(isCur || held || badge.dataset.default));
+
+    let label = p === 'free' ? 'Current plan' : `Choose ${name}`;
+    let action = null;
+    let disabled = false;
+    if (!billingLoaded) disabled = true;
+    else if (!b) action = () => toast('Couldn’t load your billing details. Refresh to try again.', 'err');
+    else if (cur === 'enterprise') { label = p === 'free' ? '—' : 'Contact support'; disabled = true; }
+    else if (p === 'free') {
+      if (cancelling) { label = `Free from ${fmtDay(sub.next_billing_date)}`; disabled = true; }
+      else if (live && cur !== 'free') { label = 'Downgrade to Free'; action = confirmDowngrade; }
+      else { label = 'Current plan'; disabled = true; } // includes on hold: Free limits apply now
+    } else if (!b.configured) action = () => toast('Payments aren’t set up yet.', 'info');
+    else if (needsFix) {
+      if (p === sub.plan) { label = 'Fix payment'; action = openPortal; }
+      else action = () => toast('Fix the payment on your current plan first, then switch.', 'info');
+    } else if (!live) action = () => startCheckout(p);
+    else if (processing && !(p === sub.plan && sub.cycle === billCycle)) {
+      const isTarget = pendingTo && pendingTo.plan === p && pendingTo.cycle === billCycle;
+      label = isTarget ? 'Payment processing…' : p === sub.plan ? `Switch to ${billCycle}` : `Switch to ${name}`;
+      disabled = true; // the status strip explains why
+    } else if (p === sub.plan && sub.cycle === billCycle) {
+      if (cancelling) { label = 'Resume subscription'; action = resumeSubscription; }
+      else { label = 'Current plan'; disabled = true; }
+    } else if (p === sub.plan) { label = `Switch to ${billCycle}`; action = () => confirmSwitch(p); }
+    else { label = `Switch to ${name}`; action = () => confirmSwitch(p); }
+
+    btn.textContent = label;
+    btn.disabled = disabled;
+    btn.onclick = action ? async () => {
+      if (btn.disabled) return;
+      btn.disabled = true;
+      try { await action(); } finally { renderPlanCards(); }
+    } : null;
+  });
+}
+
+function setStatus(id, html, cls) {
+  const el = $(id);
+  el.className = 'bill-status' + (cls ? ' ' + cls : '');
+  el.innerHTML = html;
+  el.classList.toggle('hidden', !html);
+}
+
+function renderBillingDetails() {
+  const b = BILLING;
+  const sub = b?.subscription;
+  const live = !!sub && LIVE_SUB.includes(sub.status);
+  const portal = !!b?.configured && !!b?.has_billing_account;
+
+  // Status strip: the most important thing about the subscription, if anything.
+  let html = '';
+  let cls = '';
+  let btn = '';
+  if (!b) { html = 'Couldn’t load your billing details. Refresh to try again.'; cls = 'warn'; }
+  else if (live && sub.status !== 'active') {
+    const plan = esc(PLAN_NAMES[sub.plan] || 'paid');
+    html = sub.status === 'past_due'
+      ? `Your last payment for ${plan} didn’t go through. Update your card to keep ${plan}.`
+      : `Your ${plan} plan is on hold because a payment failed, so Free limits apply until it’s fixed.`;
+    cls = 'warn';
+    btn = '<button class="btn btn-sm btn-outline" id="billFixBtn">Fix payment</button>';
+  } else if (live && sub.processing_payment) {
+    const amt = esc(fmtMoney(sub.processing_payment.amount, sub.processing_payment.currency));
+    const to = sub.pending_change;
+    html = to
+      ? `Switching to <b>${esc(PLAN_NAMES[to.plan])}</b> (${esc(to.cycle)}): a payment of <b>${amt}</b> is processing. ${esc(PLAN_NAMES[to.plan])} limits apply once it completes. Indian card payments can take up to 48 hours.`
+      : `A payment of <b>${amt}</b> is processing on your subscription. Plan changes are paused until it completes. Indian card payments can take up to 48 hours.`;
+    btn = '<button class="btn btn-sm btn-outline" id="billRecheckBtn">Check again</button>';
+  } else if (live && sub.cancel_at_next_billing_date) {
+    html = `Your ${esc(PLAN_NAMES[sub.plan] || 'paid')} plan ends on <b>${esc(fmtDay(sub.next_billing_date))}</b>. After that you’re on Free and won’t be charged again.`;
+    btn = '<button class="btn btn-sm btn-outline" id="billResumeBtn">Resume</button>';
+  } else if (live) {
+    html = `You’re on <b>${esc(PLAN_NAMES[sub.plan] || 'a paid plan')}</b>, billed ${esc(sub.cycle || '')}. Renews on <b>${esc(fmtDay(sub.next_billing_date))}</b>.`;
+  }
+  setStatus('#billStatus', html ? `<span>${html}</span>${btn}` : '', cls);
+  const fix = $('#billFixBtn'); if (fix) fix.onclick = openPortal;
+  const res = $('#billResumeBtn'); if (res) res.onclick = resumeSubscription;
+  const re = $('#billRecheckBtn'); if (re) re.onclick = () => loadBilling();
+
+  // Test-mode reminder, so nobody types a real card.
+  setStatus('#billTestMode', b?.configured && b.mode !== 'live_mode'
+    // Plans are priced in INR, so Dodo only accepts Indian test methods (its
+    // US test card 4242… is declined for INR subscriptions).
+    ? '<span><b>Test mode:</b> no real money moves. Pay with the Indian test card <code>4576 2389 1277 1450</code>, expiry <code>06/32</code>, CVC <code>123</code> (or UPI <code>success@upi</code>).</span>'
+    : '', 'test');
+
+  // Card + invoices both live in Dodo's customer portal.
+  $('#billCardInfo').textContent = portal ? 'Saved with Dodo Payments' : 'No card on file yet';
+  $('#billInvInfo').textContent = portal ? 'Receipts for every payment' : 'No invoices yet';
+  showEl('#billPortalBtn', portal);
+  showEl('#billInvBtn', portal);
+}
+$('#billPortalBtn').onclick = () => openPortal();
+$('#billInvBtn').onclick = () => openPortal();
+
+async function startCheckout(plan) {
+  const { ok, data } = await api('/billing/checkout', { method: 'POST', auth: true, body: { plan, cycle: billCycle } });
+  if (!ok) return toast(data?.error || 'Couldn’t start checkout. Try again.', 'err');
+  window.location.href = data.checkout_url; // Dodo's hosted checkout
+}
+
+async function openPortal() {
+  const { ok, data } = await api('/billing/portal', { method: 'POST', auth: true });
+  if (!ok) return toast(data?.error || 'Couldn’t open the billing portal. Try again.', 'err');
+  window.location.href = data.link; // comes back to /app/?billing=portal
+}
+
+// After a plan change: refresh everything from the server, then say what happened.
+async function afterBillingChange(data, doneMsg, pendingMsg, isDone) {
+  if (ME && data?.plan) { ME.plan = data.plan; renderPlanLabels(); }
+  await loadBilling();
+  toast(isDone(data) ? doneMsg : pendingMsg, isDone(data) ? 'ok' : 'info');
+}
+
+// Small reusable confirm dialog. run() throws to show an error and stay open.
+function askConfirm({ title, desc, ok, danger, run }) {
+  $('#confirmTitle').textContent = title;
+  $('#confirmDesc').textContent = desc;
+  $('#confirmNote').classList.add('hidden');
+  const btn = $('#confirmOk');
+  btn.textContent = ok;
+  btn.className = 'btn ' + (danger ? 'btn-danger' : 'btn-primary');
+  btn.disabled = false;
+  btn.onclick = async () => {
+    btn.disabled = true;
+    try { await run(); closeScrim('#confirmScrim'); }
+    catch (e) { modalNote('#confirmNote', e.message); }
+    finally { btn.disabled = false; }
+  };
+  openScrim('#confirmScrim');
+}
+
+function confirmSwitch(plan) {
+  const sub = BILLING.subscription;
+  const cycle = billCycle;
+  const target = `${PLAN_NAMES[plan]}, billed ${cycle}`;
+  const up = PLAN_RANK[plan] > PLAN_RANK[sub.plan] || (plan === sub.plan && cycle === 'yearly');
+  askConfirm({
+    title: `Switch to ${target}?`,
+    desc: (up ? 'We’ll charge the prorated difference to your card on file. ' : 'The change is prorated, so you’re only charged for what you use. ')
+      + 'Your new limits apply once the payment completes. Indian card payments can take up to 48 hours.',
+    ok: 'Switch plan',
+    run: async () => {
+      const { ok, status, data } = await api('/billing/change', { method: 'POST', auth: true, body: { plan, cycle } });
+      if (!ok && status === 409 && data?.pending) { await loadBilling(); toast(data.error, 'info'); return; }
+      if (!ok) throw new Error(data?.error || 'Couldn’t switch plans. Try again.');
+      await afterBillingChange(data, `You’re now on ${target}.`,
+        `Plan change requested. ${PLAN_NAMES[plan]} applies once the payment completes (Indian cards can take up to 48 hours).`,
+        (d) => d.subscription?.plan === plan && d.subscription?.cycle === cycle);
+    },
+  });
+}
+
+function confirmDowngrade() {
+  const sub = BILLING.subscription;
+  const until = fmtDay(sub.next_billing_date);
+  askConfirm({
+    title: 'Downgrade to Free?',
+    desc: `You keep ${PLAN_NAMES[sub.plan]} until ${until}, the end of the period you’ve paid for. After that you move to Free (2,500 requests / month) and aren’t charged again. You can resume any time before then.`,
+    ok: 'Downgrade',
+    danger: true,
+    run: async () => {
+      const { ok, data } = await api('/billing/cancel', { method: 'POST', auth: true });
+      if (!ok) throw new Error(data?.error || 'Couldn’t downgrade. Try again.');
+      await afterBillingChange(data, `Done. You’ll move to Free on ${until}.`, 'Downgrade requested. It will show here in a moment.',
+        (d) => d.subscription?.cancel_at_next_billing_date === true);
+    },
+  });
+}
+
+async function resumeSubscription() {
+  const { ok, data } = await api('/billing/resume', { method: 'POST', auth: true });
+  if (!ok) return toast(data?.error || 'Couldn’t resume your subscription. Try again.', 'err');
+  await afterBillingChange(data, 'Your subscription will keep renewing.', 'Resume requested. It will show here in a moment.',
+    (d) => d.subscription?.cancel_at_next_billing_date === false);
+}
+
+// Back from Dodo (/app/?billing=return|cancelled|portal): confirm with the
+// server, open Billing, and say what happened.
+async function handleBillingReturn(kind, params) {
+  clearResetParam(); // drop ?billing=... so a refresh doesn't repeat this
+  let msg = null;
+  let type = 'info';
+  if (kind === 'return') {
+    const subId = params.get('subscription_id');
+    const r = subId ? await api('/billing/sync', { method: 'POST', auth: true, body: { subscription_id: subId } }) : null;
+    const status = r?.data?.subscription?.status;
+    if (r?.ok && (r.data.plan === 'pro' || r.data.plan === 'business') && status === 'active') {
+      msg = `Payment received. You’re now on ${PLAN_NAMES[r.data.plan]}.`; type = 'ok';
+    } else if (r?.ok && status === 'failed') {
+      msg = 'The payment didn’t go through, so your plan wasn’t changed.'; type = 'err';
+    } else {
+      msg = 'Payment is processing. Your plan will update here in a moment.';
+    }
+  } else if (kind === 'cancelled') {
+    msg = 'Checkout cancelled. You weren’t charged.';
+  }
+  await enterApp('billing');
+  if (msg) toast(msg, type);
 }
 
 /* ============ DOCS (code tabs + sub-nav) ============ */
@@ -994,5 +1256,9 @@ if (googleError) {
   resetToken = resetParam;
   setAuthMode('reset');
 } else if (localStorage.getItem(TOKEN_KEY)) {
-  enterApp();
+  // Back from Dodo checkout or the billing portal? Open Billing with the result.
+  const billingParams = new URLSearchParams(window.location.search);
+  const billingKind = billingParams.get('billing');
+  if (billingKind) handleBillingReturn(billingKind, billingParams);
+  else enterApp();
 }

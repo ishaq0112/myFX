@@ -217,6 +217,39 @@ limit + monthly quota, `429` when exceeded). All routes below are *(Bearer)*.
 - **`GET /usage/activity?limit=5`** — the most recent calls (path, params, status,
   latency, key name). Only each user's newest 200 calls are kept.
 
+## Billing (Dodo Payments)
+
+Dodo Payments is the Merchant of Record: customers pay on Dodo's hosted
+checkout, and Dodo handles cards, tax (GST, VAT, US sales tax) and invoices.
+MyFX never sees card details. Runs in **test mode** unless
+`DODO_PAYMENTS_ENVIRONMENT=live_mode` (see `.env.example` for setup).
+
+A user's `plan` (what quotas enforce) is **derived from their Dodo
+subscription**: `active` or `past_due` keeps the paid plan; `on_hold`, `paused`,
+`cancelled`, `failed` or `expired` drops to Free. Every update re-reads the
+subscription from Dodo's API, so webhook bodies are only a hint and duplicate
+or out-of-order events can't leave stale state. All routes below are
+*(Bearer)* except the webhook.
+
+- **`GET /billing`** — plan, current subscription (plan, cycle, status,
+  `next_billing_date`, `cancel_at_next_billing_date`), and whether payments are
+  configured. Refreshes the subscription from Dodo first.
+- **`POST /billing/checkout`** `{ "plan": "pro"|"business", "cycle": "monthly"|"yearly" }`
+  — returns Dodo's `checkout_url`. `409` if you already have a subscription.
+  Checkout returns to `/app/?billing=return`, which calls `/billing/sync`.
+- **`POST /billing/change`** `{ plan, cycle }` — switch plan or billing cycle,
+  prorated immediately. If the charge fails, the change doesn't happen.
+- **`POST /billing/cancel`** / **`POST /billing/resume`** — cancel at the end of
+  the paid period (you keep the plan until then), or undo that.
+- **`POST /billing/portal`** — link to Dodo's customer portal (card, invoices).
+- **`POST /billing/sync`** `{ subscription_id }` — re-read one of *your*
+  subscriptions (used right after checkout, so local testing needs no webhooks).
+- **`POST /webhooks/dodo`** — Dodo's signed events (Standard Webhooks). Invalid
+  signatures get `401`; each `webhook-id` is processed once.
+
+Deleting an account cancels its subscription with Dodo first. If Dodo can't be
+reached, the account is kept (`502`) so nobody is billed after deleting.
+
 > **Notes:** passwords travel in the request body — serve over **HTTPS** in
 > production. Email delivery uses Resend when `RESEND_API_KEY` is set, otherwise
 > dev-console mode. A failed send never fails the request: it's logged as
@@ -243,5 +276,5 @@ That's it — coverage widens with zero changes anywhere else.
 1. ✅ **Stage 1:** Working public API + daily scrape persisted to Neon.
 2. ✅ **Stage 2:** User accounts & auth → API keys → **usage metering & per-plan
    rate limits/quotas (enforced with 429; see `src/usage/`, `src/plans.js`)**.
-3. 🔨 **Stage 3:** Sign-up dashboard ✅ → **payments via Dodo Payments (next —
-   the plans and quotas are live; wiring real payment is what's left)**.
+3. 🔨 **Stage 3:** Sign-up dashboard ✅ → **payments via Dodo Payments (built,
+   test mode; next: test with a real Dodo test account, then go live)**.

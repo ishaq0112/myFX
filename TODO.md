@@ -3,10 +3,15 @@
 Running list of deferred work. Done items live in the code + README.
 
 ## P0 — launch blockers
-- [ ] **Dodo Payments** — *parked until go-ahead.* Checkout, a webhook that
-      updates the user's `plan`, and wiring the Billing buttons that still only
-      show a toast: *Choose Business*, *Downgrade to Free*, *Update* card. Plans,
-      quotas, and per-plan limits are already live.
+- [ ] **Dodo Payments: real test run, then live** — *the integration is built
+      and tested against a faked Dodo API (`src/billing/`).* Next: create a Dodo
+      account in test mode, the 4 products (prices matching the Billing page),
+      and a test API key; put them in `.env` (see `.env.example`) and pay with
+      Indian test card `4576 2389 1277 1450` (06/32, CVC 123) or UPI
+      `success@upi`; the US card `4242…` is declined for INR subscriptions.
+      Optional locally: webhooks via the Dodo
+      CLI (`dodo wh listen`). At launch: live key + `live_mode`, live products,
+      and a webhook endpoint at `https://<your-domain>/webhooks/dodo`.
 - [ ] **Deployment** — hosting with HTTPS and a domain. Set `APP_URL` to the
       real address, and enable Express `trust proxy` so the per-IP login limit
       sees the real client IP behind the proxy.
@@ -62,3 +67,8 @@ Running list of deferred work. Done items live in the code + README.
       respond to the content width via container queries (2×2 stat cards when
       four don't fit), so it also adapts when the sidebar is collapsed.
 - [x] Deleted 14 test accounts; only `ishaqshaikh0112@gmail.com` remains.
+- [x] Dodo Payments integration (test mode): hosted checkout, plan derived from
+      the real subscription, plan/cycle switching, cancel at period end and
+      resume, customer portal for cards and invoices, signed and de-duplicated
+      webhooks, and subscription cancellation before account deletion. Billing
+      page placeholders (fake card, fake invoices, fixed "Current" badge) removed.

@@ -80,9 +80,9 @@
     </nav>
     <div class="side-spacer"></div>
     <div class="side-usage">
-      <b id="sidePlanName">Pro plan</b>
-      <div class="su-sub" id="sidePlanQuota">100,000 requests / month</div>
-      <div class="su-bar"><i id="sideUsageBar" style="width:47%"></i></div>
+      <b id="sidePlanName">—</b>
+      <div class="su-sub" id="sidePlanQuota">&nbsp;</div>
+      <div class="su-bar"><i id="sideUsageBar" style="width:0"></i></div>
     </div>
     <div class="promo">
       <b>Upgrade to Business</b>
@@ -91,7 +91,7 @@
     </div>
     <div class="side-acct">
       <div class="avatar" id="sideAvatar">?</div>
-      <div class="who"><b id="sideEmail">—</b><small id="sidePlanSmall">Pro plan</small></div>
+      <div class="who"><b id="sideEmail">—</b><small id="sidePlanSmall">&nbsp;</small></div>
     </div>
   </aside>
   <div class="nav-scrim" id="navScrim"></div>
@@ -243,14 +243,18 @@
           <button data-cycle="yearly">Yearly</button>
         </div></div>
 
+        <div class="bill-status test hidden" id="billTestMode"></div>
+        <div class="bill-status hidden" id="billStatus"></div>
+
+        <!-- Badges and buttons are rendered from the real subscription (app.js: renderPlanCards) -->
         <div class="plans">
           <!-- Free -->
-          <div class="planc">
-            <div class="planc-top"><div class="planc-name">Free</div></div>
+          <div class="planc" data-plan="free">
+            <div class="planc-top"><div class="planc-name">Free</div><span class="planc-badge hidden" data-default=""></span></div>
             <div class="planc-price"><span class="amt" data-m="0" data-y="0">₹0</span><span class="per">/ month</span></div>
             <p class="planc-billed">&nbsp;</p>
             <p class="planc-desc">For side projects and trying out the API.</p>
-            <button class="btn btn-outline planc-cta" data-toast="You're on Pro — downgrades aren't wired in this demo yet.">Downgrade to Free</button>
+            <button class="btn btn-outline planc-cta" disabled>Current plan</button>
             <ul class="planc-feats">
               <li>2,500 requests / month</li>
               <li>5 requests / min</li>
@@ -261,13 +265,13 @@
           </div>
 
           <!-- Pro (featured) -->
-          <div class="planc feat">
+          <div class="planc feat" data-plan="pro">
             <div class="planc-ribbon">★ Most popular</div>
-            <div class="planc-top"><div class="planc-name">Pro</div><span class="planc-badge">Current</span></div>
+            <div class="planc-top"><div class="planc-name">Pro</div><span class="planc-badge hidden" data-default=""></span></div>
             <div class="planc-price"><span class="amt" data-m="799" data-y="7990">₹799</span><span class="per">/ month</span></div>
             <p class="planc-billed">&nbsp;</p>
             <p class="planc-desc">Everything you need to scale with confidence: more headroom, fresher rates, and support that has your back.</p>
-            <button class="btn btn-primary planc-cta" disabled>Current plan</button>
+            <button class="btn btn-primary planc-cta">Choose Pro</button>
             <ul class="planc-feats">
               <li class="feat-lead">Everything in Free, plus:</li>
               <li>100,000 requests / month</li>
@@ -279,12 +283,12 @@
           </div>
 
           <!-- Business -->
-          <div class="planc">
-            <div class="planc-top"><div class="planc-name">Business</div><span class="planc-badge">Save 17%</span></div>
+          <div class="planc" data-plan="business">
+            <div class="planc-top"><div class="planc-name">Business</div><span class="planc-badge" data-default="Save 17%">Save 17%</span></div>
             <div class="planc-price"><span class="amt" data-m="1999" data-y="19990">₹1,999</span><span class="per">/ month</span></div>
             <p class="planc-billed">&nbsp;</p>
             <p class="planc-desc">For high-volume platforms that need real-time data and priority support.</p>
-            <button class="btn btn-outline planc-cta" data-toast="Checkout isn't connected in this demo yet.">Choose Business</button>
+            <button class="btn btn-outline planc-cta">Choose Business</button>
             <ul class="planc-feats">
               <li class="feat-lead">Everything in Pro, plus:</li>
               <li>500,000 requests / month</li>
@@ -309,20 +313,20 @@
           <div class="card card-pad pay-card">
             <div class="bl-label">Payment method</div>
             <div class="pay-row">
-              <div class="pay-info"><span class="pay-brand">Visa</span> <span class="pay-dots">•••• 4242</span> <span class="pay-exp">exp 04/29</span></div>
-              <button class="btn btn-outline btn-sm" data-toast="Payment updates aren't wired in this demo.">Update</button>
+              <div class="pay-info" id="billCardInfo">No card on file yet</div>
+              <button class="btn btn-outline btn-sm hidden" id="billPortalBtn">Manage</button>
             </div>
+            <p class="pay-note" id="billCardNote">Cards are handled by Dodo Payments, our payment provider. MyFX never sees your card number.</p>
             <p class="pay-note">No overage billing. Requests are rejected at the quota instead, so you never get a surprise bill.</p>
           </div>
 
-          <div class="card inv-card">
-            <div class="bl-label inv-head">Invoices</div>
-            <div class="inv-list">
-              <div class="inv-row"><span class="inv-date">Aug 1, 2026</span><span class="inv-id">in_4Kp29QdX</span><span class="inv-amt">₹799.00</span><span class="inv-st">paid</span></div>
-              <div class="inv-row"><span class="inv-date">Jul 1, 2026</span><span class="inv-id">in_9Vb01LmR</span><span class="inv-amt">₹799.00</span><span class="inv-st">paid</span></div>
-              <div class="inv-row"><span class="inv-date">Jun 1, 2026</span><span class="inv-id">in_2Tz84HcW</span><span class="inv-amt">₹799.00</span><span class="inv-st refunded">refunded</span></div>
-              <div class="inv-row"><span class="inv-date">May 1, 2026</span><span class="inv-id">in_7Nq55BfE</span><span class="inv-amt">₹799.00</span><span class="inv-st">paid</span></div>
+          <div class="card card-pad pay-card">
+            <div class="bl-label">Invoices</div>
+            <div class="pay-row">
+              <div class="pay-info" id="billInvInfo">No invoices yet</div>
+              <button class="btn btn-outline btn-sm hidden" id="billInvBtn">View invoices</button>
             </div>
+            <p class="pay-note">Invoices and receipts come from Dodo Payments, which also handles tax (GST, VAT) as the seller of record.</p>
           </div>
         </div>
       </section>
@@ -616,7 +620,7 @@ res = requests.get(
             <div class="set-profile">
               <div class="set-avatar" id="setAvatar">?</div>
               <div class="set-profile-meta">
-                <div class="set-name-line"><b id="setDisplayName">—</b> <span class="plan-chip" data-goto="billing" id="setPlanChip">Pro plan</span></div>
+                <div class="set-name-line"><b id="setDisplayName">—</b> <span class="plan-chip" data-goto="billing" id="setPlanChip">&nbsp;</span></div>
                 <div class="set-sub" id="setJoined">Member since —</div>
               </div>
             </div>
@@ -707,6 +711,13 @@ res = requests.get(
   <div class="field"><label>Code</label><input id="tfOffCode" autocomplete="one-time-code" placeholder="123456 or a recovery code" maxlength="20" /></div>
   <div id="tfOffNote" class="note err hidden"></div>
   <div class="modal-actions"><button class="btn btn-outline" data-close>Cancel</button><button class="btn btn-danger" id="tfDisable">Turn off</button></div>
+</div></div>
+
+<!-- CONFIRM MODAL (billing: switch plan, downgrade) -->
+<div class="scrim hidden" id="confirmScrim"><div class="modal">
+  <h3 id="confirmTitle">Are you sure?</h3><p class="desc" id="confirmDesc"></p>
+  <div id="confirmNote" class="note err hidden"></div>
+  <div class="modal-actions"><button class="btn btn-outline" data-close>Cancel</button><button class="btn btn-primary" id="confirmOk">Confirm</button></div>
 </div></div>
 
 <!-- DELETE ACCOUNT MODAL -->
